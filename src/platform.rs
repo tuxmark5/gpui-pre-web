@@ -131,6 +131,34 @@ impl std::fmt::Display for WebWindowError {
 
 impl std::error::Error for WebWindowError {}
 
+/// How [`WebPlatform::new_with_options`] sets the platform up.
+pub struct WebPlatformOptions {
+    /// Shared-memory threads, where the page supports them: background workers, and other threads
+    /// waking the main thread.
+    pub allow_multi_threading: bool,
+
+    /// How many workers run background tasks while threads are on: `None` one per logical core (at
+    /// least 2), `Some(0)` none, background tasks then running on the main thread. Each worker is a
+    /// Web Worker with its own instance of the module.
+    pub background_threads: Option<usize>,
+
+    pub backend_preference: WebBackendPreference,
+
+    /// Fixed at construction: see [`WebPlatform::new_with_backend_and_font_fallback`].
+    pub canvas_font_fallback: CanvasFontFallback,
+}
+
+impl Default for WebPlatformOptions {
+    fn default() -> Self {
+        Self {
+            allow_multi_threading: true,
+            background_threads: None,
+            backend_preference: WebBackendPreference::Auto,
+            canvas_font_fallback: CanvasFontFallback::default(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct WebPlatformCallbacks {
     open_urls: Option<Box<dyn FnMut(Vec<String>)>>,
@@ -168,12 +196,30 @@ impl WebPlatform {
         backend_preference: WebBackendPreference,
         canvas_font_fallback: CanvasFontFallback,
     ) -> Self {
+        Self::new_with_options(WebPlatformOptions {
+            allow_multi_threading,
+            backend_preference,
+            canvas_font_fallback,
+            ..WebPlatformOptions::default()
+        })
+    }
+
+    /// The platform as `options` set it up; the other constructors are shorthands for this.
+    pub fn new_with_options(options: WebPlatformOptions) -> Self {
+        let WebPlatformOptions {
+            allow_multi_threading,
+            background_threads,
+            backend_preference,
+            canvas_font_fallback,
+        } = options;
+
         let browser_window =
             web_sys::window().expect("must be running in a browser window context");
         let platform_info = crate::events::platform_info(&browser_window);
-        let dispatcher = Arc::new(WebDispatcher::new(
+        let dispatcher = Arc::new(WebDispatcher::new_with_background_threads(
             browser_window.clone(),
             allow_multi_threading,
+            background_threads,
         ));
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(dispatcher.clone());

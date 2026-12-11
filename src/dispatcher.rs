@@ -150,13 +150,27 @@ pub struct WebDispatcher {
     main_thread_id: std::thread::ThreadId,
     background_sender: PriorityQueueSender<RunnableVariant>,
     main_thread_mailbox: Arc<MainThreadMailbox>,
-    supports_threads: bool,
+    /// Background tasks run on the main thread: threads are off, or the pool is empty.
+    background_on_main: bool,
     #[cfg(feature = "multithreaded")]
     _background_threads: Vec<wasm_thread::JoinHandle<()>>,
 }
 
 impl WebDispatcher {
     pub fn new(browser_window: web_sys::Window, allow_threads: bool) -> Self {
+        Self::new_with_background_threads(browser_window, allow_threads, None)
+    }
+
+    /// `background_threads` workers run background tasks while threads are allowed and supported;
+    /// `None` starts one per logical core (at least 2). `Some(0)` starts none and runs background
+    /// tasks on the main thread, while other threads can still wake it: the main thread's mailbox
+    /// is drained whenever threads are supported, whatever the pool's size.
+    pub fn new_with_background_threads(
+        browser_window: web_sys::Window,
+        allow_threads: bool,
+        #[cfg_attr(not(feature = "multithreaded"), allow(unused_variables))]
+        background_threads: Option<usize>,
+    ) -> Self {
         #[cfg(feature = "multithreaded")]
         let (background_sender, background_receiver) = PriorityQueueReceiver::new();
         #[cfg(not(feature = "multithreaded"))]
@@ -178,11 +192,13 @@ impl WebDispatcher {
         }
 
         #[cfg(feature = "multithreaded")]
-        let background_threads = if supports_threads {
-            let thread_count = browser_window
-                .navigator()
-                .hardware_concurrency()
-                .max(MIN_BACKGROUND_THREADS as f64) as usize;
+        let workers = if supports_threads {
+            let thread_count = background_threads.unwrap_or_else(|| {
+                browser_window
+                    .navigator()
+                    .hardware_concurrency()
+                    .max(MIN_BACKGROUND_THREADS as f64) as usize
+            });
 
             // TODO-Wasm: Is it bad to have web workers blocking for a long time like this?
             (0..thread_count)
@@ -212,13 +228,18 @@ impl WebDispatcher {
             Vec::new()
         };
 
+        #[cfg(feature = "multithreaded")]
+        let background_on_main = workers.is_empty();
+        #[cfg(not(feature = "multithreaded"))]
+        let background_on_main = true;
+
         Self {
             main_thread_id: std::thread::current().id(),
             background_sender,
             main_thread_mailbox,
-            supports_threads,
+            background_on_main,
             #[cfg(feature = "multithreaded")]
-            _background_threads: background_threads,
+            _background_threads: workers,
         }
     }
 
@@ -233,7 +254,7 @@ impl PlatformDispatcher for WebDispatcher {
     }
 
     fn dispatch(&self, runnable: RunnableVariant, priority: Priority) {
-        if !self.supports_threads {
+        if self.background_on_main {
             self.dispatch_on_main_thread(runnable, priority);
             return;
         }
